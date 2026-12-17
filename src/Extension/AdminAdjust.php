@@ -11,12 +11,14 @@ namespace NPEU\Plugin\System\AdminAdjust\Extension;
 
 defined('_JEXEC') or die;
 
+use Joomla\CMS\Event\User\LoginFailureEvent;
 use Joomla\CMS\Factory;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\Form\FormHelper;
 use Joomla\CMS\Plugin\CMSPlugin;
 use Joomla\Event\Event;
 use Joomla\Event\SubscriberInterface;
+
 
 /**
  * Tweaks to core admin screens.
@@ -65,7 +67,8 @@ class AdminAdjust extends CMSPlugin implements SubscriberInterface
         return self::$enabled ? [
             'onAfterRender'        => 'onAfterRender',
             'onBeforeRender'       => 'onBeforeRender',
-            'onContentPrepareForm' => 'onContentPrepareForm'
+            'onContentPrepareForm' => 'onContentPrepareForm',
+            'onUserLoginFailure'   => 'logUnknownUsername',
         ] : [];
     }
 
@@ -238,5 +241,67 @@ class AdminAdjust extends CMSPlugin implements SubscriberInterface
         }
 
         return;
+    }
+
+
+    /**
+     * Method to log user login failed action
+     *
+     * @param   User\LoginFailureEvent $event  The event instance.
+     *
+     * @return  void
+     *
+     * @since   3.9.0
+     */
+    public function logUnknownUsername(LoginFailureEvent $event): void
+    {
+        $response = $event->getAuthenticationResponse();
+
+        $username = trim((string) ($response['username'] ?? ''));
+
+        if ($username === '') {
+            return;
+        }
+
+        $db = Factory::getDBO();
+
+        // Check whether this username exists.
+        $query = $db->getQuery(true)
+            ->select('COUNT(*)')
+            ->from($db->quoteName('#__users'))
+            ->where($db->quoteName('username') . ' = :username')
+            ->bind(':username', $username);
+
+        $db->setQuery($query);
+
+        if ((int) $db->loadResult() > 0) {
+            return;
+        }
+
+        // Unknown username: record the attempt.
+        $app = $this->getApplication();
+
+        $message = [
+            'username' => $username,
+            'app' => $app->isClient('administrator')
+                ? 'administrator'
+                : 'site',
+            'extension_name' => 'plg_system_adminimprovements',
+        ];
+
+        // Write the message using Joomla's Action Log model.
+        // Boot Joomla's Action Logs component
+        $component = Factory::getApplication()->bootComponent('com_actionlogs');
+
+        // Obtain the administrator Action Log model
+        $model = $component->getMVCFactory()->createModel('Actionlog', 'Administrator', ['ignore_request' => true]);
+
+        // Write the log entry
+        $model->addLog(
+            [$message],
+            'PLG_SYSTEM_ADMINADJUST_UNKNOWN_LOGIN',
+            'com_users',
+            0
+        );
     }
 }
